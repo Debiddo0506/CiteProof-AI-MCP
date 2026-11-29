@@ -20,6 +20,7 @@ from backend.app.tools.web_search.base import (
     format_results,
     normalize_search_topic,
 )
+from backend.app.tools.web_search.keenable import KeenableProvider
 from backend.app.tools.web_search.serpbase import SerpBaseProvider
 from backend.app.tools.web_search.tavily import TavilyProvider
 
@@ -33,6 +34,7 @@ DEFAULT_MAX_RESULTS = 4
 PROVIDERS: dict[str, WebSearchProvider] = {
     "tavily": TavilyProvider(),
     "serpbase": SerpBaseProvider(),
+    "keenable": KeenableProvider(),
 }
 
 

@@ -27,6 +27,11 @@ from backend.app.tools.web_search.base import (
     WebSearchProvider,
     format_results,
 )
+from backend.app.tools.web_search.keenable import (
+    KEENABLE_SEARCH_URL,
+    KeenableError,
+    KeenableProvider,
+)
 from backend.app.tools.web_search.serpbase import (
     SERPBASE_BASE_URL,
     SerpBaseError,
@@ -134,7 +139,7 @@ def _result(provider: str, index: int = 1) -> SearchResult:
 @pytest.fixture()
 def clean_env(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
     """No keys and no provider list, like a fresh checkout."""
-    for var in ("TAVILY_API_KEY", "SERPBASE_API_KEY", "WEB_SEARCH_PROVIDERS"):
+    for var in ("TAVILY_API_KEY", "SERPBASE_API_KEY", "KEENABLE_API_KEY", "WEB_SEARCH_PROVIDERS"):
         monkeypatch.delenv(var, raising=False)
     return monkeypatch
 
@@ -316,6 +321,152 @@ def test_serpbase_ignores_an_unset_or_invalid_time_range(serpbase_key, time_rang
     results = _serpbase_provider(SERPBASE_PAYLOAD).search("q", time_range=time_range)
     assert len(results) == 2
 
+
+KEENABLE_PAYLOAD = {
+    "results": [
+        {
+            "title": "Vendor pricing page",
+            "url": "https://vendor.example.com/pricing",
+            "snippet": "What the vendor says about its own plans.",
+            "description": "",
+        },
+        {
+            "title": "Comparison",
+            "url": "https://blog.example.net/comparison",
+            "snippet": "A third-party overview.",
+            "description": "",
+        },
+    ]
+}
+
+
+@pytest.fixture()
+def keenable_key(monkeypatch: pytest.MonkeyPatch) -> str:
+    monkeypatch.setenv("KEENABLE_API_KEY", "test-keenable-key")
+    return "test-keenable-key"
+
+
+def _keenable_provider(payload, *, status_code=200, captured=None) -> KeenableProvider:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if captured is not None:
+            captured.append(request)
+        if status_code != 200:
+            return httpx.Response(status_code, text="error")
+        if payload is ...:
+            return httpx.Response(200, text="{")
+        return httpx.Response(status_code, json=payload)
+
+    return KeenableProvider(client=httpx.Client(transport=httpx.MockTransport(handler)))
+
+
+# ---------------------------------------------------------------------------
+# Keenable mapping
+# ---------------------------------------------------------------------------
+
+
+def test_keenable_results_map_snippet_to_search_results(keenable_key):
+    results = _keenable_provider(KEENABLE_PAYLOAD).search("vendor pricing pages")
+
+    assert [r.url for r in results] == [
+        "https://vendor.example.com/pricing",
+        "https://blog.example.net/comparison",
+    ]
+    assert results[0].title == "Vendor pricing page"
+    assert results[0].snippet == "What the vendor says about its own plans."
+    assert results[0].provider == "keenable"
+
+
+def test_keenable_sends_a_keyed_post_and_no_unknown_fields(keenable_key):
+    captured: list[httpx.Request] = []
+    provider = _keenable_provider(KEENABLE_PAYLOAD, captured=captured)
+
+    provider.search("vendor pricing pages", max_results=4)
+
+    request = captured[0]
+    assert request.method == "POST"
+    assert str(request.url) == KEENABLE_SEARCH_URL
+    assert request.headers["X-API-Key"] == keenable_key
+    assert request.headers["X-Keenable-Title"] == "CiteProof"
+    body = json.loads(request.content)
+    assert body == {"query": "vendor pricing pages", "max_results": 4}
+
+
+def test_keenable_http_error_is_a_failure(keenable_key):
+    provider = _keenable_provider({}, status_code=401)
+    with pytest.raises(KeenableError, match="HTTP 401"):
+        provider.search("q")
+
+
+def test_keenable_without_a_key_refuses_to_call(clean_env):
+    captured: list[httpx.Request] = []
+    provider = _keenable_provider(KEENABLE_PAYLOAD, captured=captured)
+
+    assert provider.is_configured() is False
+    with pytest.raises(KeenableError, match="KEENABLE_API_KEY"):
+        provider.search("q")
+    assert captured == []
+
+
+@pytest.mark.parametrize(
+    ("time_range", "published_after"),
+    [("day", "1d"), ("week", "1w"), ("month", "1mo"), ("year", "1y")],
+)
+def test_keenable_maps_time_range_to_published_after(
+    keenable_key, time_range, published_after
+):
+    captured: list[httpx.Request] = []
+    provider = _keenable_provider(KEENABLE_PAYLOAD, captured=captured)
+
+    results = provider.search("q", time_range=time_range)
+
+    assert len(results) == 2
+    assert json.loads(captured[0].content)["published_after"] == published_after
+
+
+@pytest.mark.parametrize("time_range", [None, "", "none", "decade"])
+def test_keenable_sends_no_date_filter_for_an_unset_or_invalid_time_range(
+    keenable_key, time_range
+):
+    captured: list[httpx.Request] = []
+    _keenable_provider(KEENABLE_PAYLOAD, captured=captured).search(
+        "q", time_range=time_range
+    )
+    assert "published_after" not in json.loads(captured[0].content)
+
+
+def test_keenable_maps_published_at(keenable_key):
+    payload = {
+        "results": [
+            {"title": "t", "url": "https://a.example", "published_at": "2026-11-01"},
+            {"title": "u", "url": "https://b.example"},
+        ]
+    }
+    results = _keenable_provider(payload).search("q")
+    assert [r.published_date for r in results] == ["2026-11-01", None]
+
+
+def test_keenable_non_json_response_is_a_failure(keenable_key):
+    with pytest.raises(KeenableError, match="non-JSON"):
+        _keenable_provider(...).search("q")
+
+
+def test_keenable_is_unused_unless_listed(clean_env, monkeypatch, keenable_key):
+    clean_env.setenv("KEENABLE_API_KEY", keenable_key)
+    captured: list[httpx.Request] = []
+    monkeypatch.setitem(
+        registry.PROVIDERS,
+        "keenable",
+        _keenable_provider(KEENABLE_PAYLOAD, captured=captured),
+    )
+    # Default order is still tavily only, so Keenable is not listed.
+    assert "keenable" not in registry.provider_order()
+    # Even with a key, it is skipped when not in WEB_SEARCH_PROVIDERS.
+    tavily = FakeProvider("tavily", results=[_result("tavily")])
+    monkeypatch.setitem(registry.PROVIDERS, "tavily", tavily)
+    clean_env.setenv("TAVILY_API_KEY", "test-tavily-key")
+    block = registry.run_search("my query")
+    assert captured == []
+    assert "tavily" in block
 
 # ---------------------------------------------------------------------------
 # Provider order and fallback

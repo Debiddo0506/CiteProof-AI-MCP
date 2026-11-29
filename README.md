@@ -316,6 +316,7 @@ of provider names and defaults to `tavily`.
 |---|---|---|
 | **Tavily** — default | `TAVILY_API_KEY` | Paid service with a free tier |
 | **SerpBase** — optional Google organic results | `SERPBASE_API_KEY` and `serpbase` in `WEB_SEARCH_PROVIDERS` | Paid third-party service; new accounts get 100 free credits |
+| **Keenable** — optional web search | `KEENABLE_API_KEY` and `keenable` in `WEB_SEARCH_PROVIDERS` | Paid third-party service ([pricing](https://docs.keenable.ai/api-reference/search)); keyed calls can use a free allowance before the prepaid balance |
 
 SerpBase has no date filter, so a search with a `time_range` skips it and moves
 on to the next provider. SerpBase is never used unless it is both listed and keyed:
@@ -324,6 +325,11 @@ on to the next provider. SerpBase is never used unless it is both listed and key
 WEB_SEARCH_PROVIDERS="tavily,serpbase"
 SERPBASE_API_KEY="your_key_here"
 ```
+
+Keenable turns a `time_range` into a publish-date filter (`day` → last 1 day,
+`week` → 1 week, `month` → 1 month, `year` → 1 year). Keyed requests are logged
+under Keenable's default data policy; only an Enterprise zero-data-retention
+agreement differs ([docs](https://docs.keenable.ai/data-privacy)).
 
 With only `TAVILY_API_KEY` set, DeepSearch behaves exactly as it did before.
 

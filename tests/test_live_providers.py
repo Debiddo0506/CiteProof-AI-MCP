@@ -31,6 +31,7 @@ from backend.app.tools.orcid_search import resolve_orcid_authors
 from backend.app.tools.pubmed_search import search_pubmed
 from backend.app.tools.semantic_scholar_search import search_semantic_scholar
 from backend.app.tools.web_search.base import SearchResult
+from backend.app.tools.web_search.keenable import KeenableProvider
 from backend.app.tools.web_search.serpbase import SerpBaseProvider
 from backend.app.tools.web_search.tavily import TavilyProvider
 
@@ -138,4 +139,17 @@ def test_live_web_search_serpbase():
         assert result.provider == "serpbase"
         assert result.url.startswith("http")
         assert result.position is None or result.position >= 1
+
+
+@pytest.mark.live
+def test_live_web_search_keenable():
+    if not (os.getenv("KEENABLE_API_KEY") or "").strip():
+        pytest.skip("KEENABLE_API_KEY not set")
+    # time_range exercises the published_after mapping against the real API.
+    results = KeenableProvider().search(QUERY, max_results=3, time_range="year")
+    assert isinstance(results, list) and results
+    for result in results:
+        assert isinstance(result, SearchResult)
+        assert result.provider == "keenable"
+        assert result.url.startswith("http")
 
