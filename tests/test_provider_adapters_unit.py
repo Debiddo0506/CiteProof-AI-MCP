@@ -8,6 +8,7 @@ Live re-verification lives in tests/test_live_providers.py (@pytest.mark.live).
 import asyncio
 import sys
 from pathlib import Path
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
@@ -17,6 +18,7 @@ if str(root_dir) not in sys.path:
     sys.path.insert(0, str(root_dir))
 
 from backend.app.models.evidence import PaperRecord
+from backend.app.tools import pubmed_search
 from backend.app.tools.datacite_search import search_datacite
 from backend.app.tools.doaj_search import search_doaj
 from backend.app.tools.europe_pmc_search import search_europe_pmc
@@ -34,6 +36,111 @@ from backend.app.tools.semantic_scholar_search import search_semantic_scholar
 
 def _mock_client(handler) -> httpx.AsyncClient:
     return httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+
+# ---------------------------------------------------------------------------
+# PubMed
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_pubmed_normalizes_journal_article(monkeypatch):
+    pmid = "34265844"
+    summary = {
+        "title": "Highly accurate protein structure prediction.",
+        "authors": [{"name": "Jumper J"}, {"name": "Hassabis D"}],
+        "pubdate": "2021 Aug",
+        "source": "Nature",
+        "fulljournalname": "Nature",
+        "articleids": [{"idtype": "doi", "value": "10.1038/s41586-021-03819-2"}],
+    }
+    fetch_xml = """<PubmedArticleSet>
+        <PubmedArticle>
+            <MedlineCitation>
+                <PMID>34265844</PMID>
+                <Article>
+                    <Abstract><AbstractText>An  <i>inline</i> result.</AbstractText></Abstract>
+                </Article>
+            </MedlineCitation>
+        </PubmedArticle>
+    </PubmedArticleSet>"""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        responses = {
+            "esearch.fcgi": httpx.Response(200, json={"esearchresult": {"idlist": [pmid]}}),
+            "esummary.fcgi": httpx.Response(200, json={"result": {pmid: summary}}),
+            "efetch.fcgi": httpx.Response(200, text=fetch_xml),
+        }
+        return responses[request.url.path.rsplit("/", 1)[-1]]
+
+    client = _mock_client(handler)
+    monkeypatch.setattr(pubmed_search.httpx, "AsyncClient", lambda **kwargs: client)
+    monkeypatch.setattr(pubmed_search.asyncio, "sleep", AsyncMock())
+
+    records = await pubmed_search.search_pubmed(
+        "protein folding", email="researcher@example.org", tool="citeproof-tests"
+    )
+
+    assert len(records) == 1
+    record = records[0]
+    assert record.title == "Highly accurate protein structure prediction"
+    assert record.authors == ["Jumper J", "Hassabis D"]
+    assert record.year == "2021"
+    assert record.doi == "10.1038/s41586-021-03819-2"
+    assert record.venue == "Nature"
+    assert record.abstract == "An inline result."
+
+
+@pytest.mark.asyncio
+async def test_pubmed_book_article_uses_abstract_and_booktitle(monkeypatch):
+    pmid = "29494008"
+    summary = {
+        "title": "Oral Antidiabetic Medications",
+        "source": "",
+        "fulljournalname": "",
+        "booktitle": "StatPearls",
+    }
+    abstract = "This chapter reviews oral antidiabetic medications."
+    fetch_xml = f"""<PubmedArticleSet>
+        <PubmedBookArticle>
+            <BookDocument>
+                <PMID>{pmid}</PMID>
+                <Abstract><AbstractText>{abstract}</AbstractText></Abstract>
+            </BookDocument>
+        </PubmedBookArticle>
+    </PubmedArticleSet>"""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        responses = {
+            "esearch.fcgi": httpx.Response(200, json={"esearchresult": {"idlist": [pmid]}}),
+            "esummary.fcgi": httpx.Response(200, json={"result": {pmid: summary}}),
+            "efetch.fcgi": httpx.Response(200, text=fetch_xml),
+        }
+        return responses[request.url.path.rsplit("/", 1)[-1]]
+
+    client = _mock_client(handler)
+    monkeypatch.setattr(pubmed_search.httpx, "AsyncClient", lambda **kwargs: client)
+    monkeypatch.setattr(pubmed_search.asyncio, "sleep", AsyncMock())
+
+    records = await pubmed_search.search_pubmed(
+        "oral antidiabetic medications", email="researcher@example.org", tool="citeproof-tests"
+    )
+
+    assert len(records) == 1
+    record = records[0]
+    assert record.pmid == pmid
+    assert (record.abstract, record.venue) == (abstract, "StatPearls")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("email", "tool"), [(None, "citeproof-tests"), ("researcher@example.org", None)])
+async def test_pubmed_skips_without_email_or_tool(monkeypatch, email, tool):
+    for name in ("NCBI_EMAIL", "PUBMED_EMAIL", "NCBI_TOOL_NAME"):
+        monkeypatch.delenv(name, raising=False)
+    client_constructor = Mock()
+    monkeypatch.setattr(pubmed_search.httpx, "AsyncClient", client_constructor)
+
+    assert await pubmed_search.search_pubmed("protein folding", email=email, tool=tool) == []
+    client_constructor.assert_not_called()
 
 
 # ---------------------------------------------------------------------------

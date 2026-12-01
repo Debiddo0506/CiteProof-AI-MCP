@@ -134,8 +134,9 @@ async def search_pubmed(
                 fetch_resp = await _rate_limited_get(client, efetch_url, efetch_params)
                 if fetch_resp.status_code == 200 and fetch_resp.text:
                     root = ET.fromstring(fetch_resp.text)
-                    for article in root.findall(".//PubmedArticle"):
-                        pmid_elem = article.find(".//MedlineCitation/PMID")
+                    for article in root.findall(".//PubmedArticle") + root.findall(".//PubmedBookArticle"):
+                        pmid_path = "BookDocument/PMID" if article.tag == "PubmedBookArticle" else "MedlineCitation/PMID"
+                        pmid_elem = article.find(pmid_path)
                         if pmid_elem is not None and pmid_elem.text:
                             pmid_val = pmid_elem.text.strip()
                             abstract_texts = article.findall(".//Abstract/AbstractText")
@@ -175,7 +176,7 @@ async def search_pubmed(
                 year = year_match.group(1) if year_match else "n.d."
 
                 # Venue / Source Journal
-                venue = item.get("source") or item.get("fulljournalname")
+                venue = item.get("source") or item.get("fulljournalname") or item.get("booktitle")
 
                 # Extract DOI if present
                 doi = None
