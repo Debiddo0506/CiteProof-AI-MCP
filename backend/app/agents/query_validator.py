@@ -52,7 +52,7 @@ def query_validator(state: ResearchState) -> dict:
         
     # Pre-filter very short queries (less than 3 words) to save API tokens
     words = query.split()
-    if len(words) < 4:
+    if len(words) < 3:
         logger.warning(f"Query validation failed: Query too short ({len(words)} words).")
         return {"status": "error", "error": "Not a valid research query. Please provide a specific research topic."}
         
